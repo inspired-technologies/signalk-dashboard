@@ -95,6 +95,7 @@ module.exports = (app) => {
   let running = false         // guards the asynchronous influx health check against an early stop ...
   let generation = 0          // ... and against a check of a previous start completing after a restart
   let reported = ''
+  let influxError = ''          // last influx error reported - once per outage and reason
   let backlightChecked = 0
 
   function updateVal(path, time, interval) {
@@ -282,10 +283,11 @@ module.exports = (app) => {
     if (metrics.length !== 0) {
       log(`Sending ${metrics.length} data points to be uploaded to influx`)
       influx.post(influxDB, metrics, influxConfig)
-      influx.buffer(metrics)
       metrics = []
     }
-    reportCache()
+    // while influx is not available the plugin state keeps its error (onInflux)
+    if (influxConfig.online)
+      reportCache()
     const { sunrise, sunset } = sunTimes()
     uploadSun(SUNRISE, sunrise)
     uploadSun(SUNSET, sunset)
@@ -334,35 +336,55 @@ module.exports = (app) => {
     })
   }
 
-  function startUpload(influxDB, result, started, settings) {
+  // influx availability (influx.connect): upload and subscription start once on the first result, whether influx is
+  // available or not - while it is not, the data is cached and checked again; dashboards and screen control run anyway
+  function onInflux(influxDB, state, started, settings) {
     if (!running || started!==generation) {
       log('Plugin stopped before influx health check completed - not subscribing')
-      return false
+      return
     }
-    if (!result || result.status !== 'pass') {
-      const screenOnly = kiosk || screenConfig.enabled
-      app.setPluginError(`Failed to connect to Influx${result && result.message ? ` (${result.message})` : ''}` +
-        (screenOnly ? ' - dashboards and screen control only' : ''))
-      return false
+    influxConfig.online = state.online
+    if (state.first)
+      startUpload(influxDB, started)
+    if (state.online) {
+      log({
+        organization: settings.influx.org,
+        buckets: {
+          signalk: settings.influx.signalk,
+          telegraf: settings.influx.telegraf
+        }
+      })
+      // back after an outage: an empty status removes the plugin state on the server, incl. the last error
+      if (influxError)
+        app.setPluginStatus('')
+      reported = ''
+      influxError = ''
+      if (state.first)
+        app.setPluginStatus('Initialized')
+      else
+        reportCache()
+      log(state.first ? 'Plugin initialized - sending metrics' : 'Influx available again')
+    } else {
+      // the reason as plugin error (kept by the server as last error), what the plugin does meanwhile as status
+      const screen = kiosk || screenConfig.enabled
+      const error = `Failed to connect to Influx${state.message ? ` (${state.message})` : ''}`
+      const status = `${screen ? 'Dashboards and screen control, caching' : 'Caching'} data${state.retry ? `, next check in ${Math.round(state.retry/1000)}s` : ''}`
+      if (error!==influxError)
+        app.setPluginError(error)
+      influxError = error
+      reported = ''
+      app.setPluginStatus(status)
+      log(`${error} - ${status}`)
     }
-    log({
-      organization: settings.influx.org,
-      buckets: {
-        signalk: settings.influx.signalk,
-        telegraf: settings.influx.telegraf
-      }
-    })
-    app.setPluginStatus('Initialized');
-    log('Plugin initialized - sending metrics');
+  }
 
+  function startUpload(influxDB, started) {
     later(started, () => {
       // first upload: host, bucket, vessel and measurement descriptions - republished by the upload timer
       publishDescriptions(DateTime.utc()).forEach(p => metrics.push(p))
       log(`Uploading ${metrics.length} data points to Influx`)
-      if (metrics.length !== 0) {
+      if (metrics.length !== 0)
         influx.post(influxDB, metrics, influxConfig)
-        influx.buffer(metrics)
-      }
       metrics = []
 
       uploadTimer = setInterval(() => uploadTick(influxDB), influxConfig.frequency*1000)
@@ -380,10 +402,10 @@ module.exports = (app) => {
         },
         onDelta
       );
-      reportCache()
+      if (influxConfig.online)
+        reportCache()
       log('Plugin started');
     }, START_DELAY)
-    return true
   }
 
   const plugin = {
@@ -402,6 +424,7 @@ module.exports = (app) => {
       uploaded = {}
       currentState = undefined
       reported = ''
+      influxError = ''
       backlightChecked = 0
       // init Influx connection
       influxConfig = {
@@ -449,10 +472,14 @@ module.exports = (app) => {
         token: settings.influx.token,     // get from options
         timeout: 10 * 1000,               // 10sec timeout for health check
       }, influxConfig.cacheDir)
-      influx.health(influxDB, (db, result) => startUpload(db, result, started, settings))
+      // checked again while influx is not available: from half of the write interval, doubling up to ten times
+      influxConfig.monitor = influx.connect(influxDB, influxConfig, influxConfig.frequency,
+        (state) => onInflux(influxDB, state, started, settings))
     },
     stop: () => {
       running = false
+      if (influxConfig.monitor)
+        influxConfig.monitor.stop()
       unsubscribes.forEach(f => f());
       unsubscribes = [];
       startTimers.forEach(t => clearTimeout(t))
