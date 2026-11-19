@@ -54,6 +54,7 @@ function init (config, logger, set, error) {
     setStatus = set
     setError = error
     command = undefined
+    configFile = undefined
     boards = { default: {} }
     current.board = undefined
     try {
@@ -113,7 +114,7 @@ function init (config, logger, set, error) {
                 Object.keys(boards).forEach(b => {
                     boards[b].url = `${config.dashboard.server}/d/${boards[b].id}?kiosk${(boards[b].params ? `&${boards[b].params}` : '')}`
                 })
-                updateConfig(configFile, boards.default.url, () => { log(`Configured launch URL: ${boards.default.url}`) })
+                // the yaml is written by start() - nothing runs on the kiosk host during the plugin start
                 command = kiosk.replace("{service}", config.launch.command)
                 break;
             default:
@@ -126,10 +127,12 @@ function init (config, logger, set, error) {
     return command && command !== ""
 }
 
-function check(msg, callback) {
+// onError(error) - the step failed, the error is already reported
+function check(msg, callback, onError = () => {}) {
     remote.run(command.includes("chromium") ? checkchrom : checkkiosk, (error,stdout,stderr) => {
         if (error) {
             failed(error, stderr)
+            onError(error)
             return;
         }
         setStatus(`Started: ${msg.replace("{pid}", stdout.replace("\n", ""))}`)
@@ -137,37 +140,64 @@ function check(msg, callback) {
     })
 }
 
-function launch (status, callback) {
+function launch (status, callback, onError = () => {}) {
     if (status==='') {
         let msg = command.includes("chromium") ? `${command.split(" ")[0]} {pid} ${Object.keys(boards).length} tab(s)` : kiosk
-        setTimeout( () => {
-            check(msg, callback)
+        const timer = setTimeout( () => {
+            check(msg, callback, onError)
             current.board = 0
         }, 15000)
         // chromium in the background - the command returns, the browser stays
         remote.run(command.includes("chromium") ? background.replace("{cmd}", command) : command, (error,stdout,stderr) => {
-            if (error)
+            if (error) {
+                clearTimeout(timer)
                 failed(error, stderr)
+                onError(error)
+            }
         })
     } else if (!command.includes("chromium")) {
         log(`Grafana kiosk service is ${status}`)
         remote.run(status==='active' ? command : command.replace("restart", "start"), (error,stdout,stderr) => {
             if (error) {
                 failed(error, stderr)
+                onError(error)
                 return;
             }
-            check("Grafana kiosk-service {pid}", callback)
+            check("Grafana kiosk-service {pid}", callback, onError)
         })
     } else {
         log(`Status check: ${status}`)
         remote.run(closebrowser.replace("{pid}", status), (error,stdout,stderr) => {
             if (error) {
                 failed(error, stderr)
+                onError(error)
                 return;
             }
-            launch('', callback)
+            launch('', callback, onError)
         })
     }
+}
+
+// launch the kiosk with the default board: grafana-kiosk yaml, status check, (re)start - callback(error, pid) once;
+// a failed start can be repeated (kiosk host not reachable yet, busy server start)
+function start (callback) {
+    let done = false
+    const finish = (error, pid) => {
+        if (done)
+            return
+        done = true
+        callback(error || null, pid)
+    }
+    const run = () => check("launching grafana dashboard...", (status) => launch(status, (pid) => finish(null, pid), finish), finish)
+    if (!command)
+        return finish(new Error('no launch configuration'))
+    if (configFile && boards.default.url)
+        updateConfig(configFile, boards.default.url, () => {
+            log(`Configured launch URL: ${boards.default.url}`)
+            run()
+        }, finish)
+    else
+        run()
 }
 
 function next (state, callback) {
@@ -217,8 +247,8 @@ function newBoard (state, callback)
     })
 }
 
-// target.URL of the grafana-kiosk yaml - locally or via sftp; callback once written
-function updateConfig(file, url, callback)
+// target.URL of the grafana-kiosk yaml - locally or via sftp; callback once written, onError(error) otherwise
+function updateConfig(file, url, callback, onError = () => {})
 {
     remote.readFile(file, (error, contents) => {
         let data
@@ -232,11 +262,13 @@ function updateConfig(file, url, callback)
             }
         } catch (e) {
             err(`Error updating the board URL in ${file} (${remote.describe()}): ${e.message || e}`);
+            onError(e)
             return;
         }
         remote.writeFile(file, yaml.dump(data), (error) => {
             if (error) {
                 err(`Error writing the board URL to ${file} (${remote.describe()}): ${error.message || error}`);
+                onError(error)
                 return;
             }
             log(`Board URL updated (${remote.describe()})`);
@@ -303,6 +335,7 @@ function stop () {
 
 module.exports = {
     init,       // initialize environment
+    start,      // write the kiosk configuration, check and launch - callback(error, pid)
     check,      // check kiosk service is already runnning
     launch,     // launch kiosk service
     next,       // switch visible board to new state

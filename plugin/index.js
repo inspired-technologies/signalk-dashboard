@@ -261,17 +261,31 @@ module.exports = (app) => {
     }
   }
 
+  // kiosk start - repeated until it succeeds (kiosk host not reachable yet, busy server start): first after half of the
+  // write interval, doubling up to ten times the write interval; board switching starts once the kiosk is launched
+  function startKiosk(started, delay = 0) {
+    grafana.start((error, pid) => {
+      if (!running || started!==generation)
+        return
+      if (error) {
+        // the reason as plugin error, the next attempt as status
+        const next = delay ? Math.min(2*delay, 10*influxConfig.frequency*1000) : 0.5*influxConfig.frequency*1000
+        const reason = `Kiosk not started (${error.message || error})`
+        const status = `Kiosk start repeated in ${Math.round(next/1000)}s`
+        app.setPluginError(reason)
+        app.setPluginStatus(status)
+        log(`${reason} - ${status}`)
+        later(started, () => startKiosk(started, next), next)
+        return
+      }
+      currentState = 'default'
+      log(`Grafana dashboard launched with status: ${pid}`)
+    })
+  }
+
   function startScreen(started) {
-    if (kiosk) {
-      grafana.check("launching grafana dashboard...", (status) => {
-        grafana.launch(status, (pid) => {
-          if (!running || started!==generation)
-            return
-          currentState = 'default'
-          log(`Grafana dashboard launched with status: ${pid}`)
-        })
-      })
-    }
+    if (kiosk)
+      startKiosk(started)
     if (kiosk || screenConfig.enabled) {
       screenTimer = setInterval(screenTick, influxConfig.frequency*1000)
       log(`Screen control started, interval: ${influxConfig.frequency}s`)

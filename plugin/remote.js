@@ -6,7 +6,7 @@ const path = require('path')
 const ssh2 = require('ssh2')
 const log = require('debug')('signalk-dashboard:remote')
 
-const READY_TIMEOUT = 10000
+const READY_TIMEOUT = 20000       // ssh2 default - a busy server start delays the handshake
 const KEEPALIVE = 30000
 
 let login = null        // { host, port, username, keyFile } - null: local execution
