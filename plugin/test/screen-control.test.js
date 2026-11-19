@@ -79,8 +79,10 @@ describe('screen control', () => {
     await waitFor(() => calls.set.length > 0, 'the brightness to be set');
     assert.deepEqual(calls.set[0], { value: 200, force: false });
     await waitFor(() => app.errors.length > 0, 'the influx error');
-    assert.match(app.errors[0], /Failed to connect to Influx.*screen control only/);
-    assert.equal(app.subscription, null);
+    assert.match(app.errors[0], /^Failed to connect to Influx/);
+    assert.ok(app.statuses.some((s) => /^Dashboards and screen control, caching data, next check in \d+s$/.test(s)));
+    // subscribed anyway - the data is cached until influx is available
+    await waitFor(() => app.subscription !== null, 'the subscription');
 
     // the backlight is reset by something else - restored at the next read back (every 10 minutes)
     calls.backlight = 255;
@@ -165,6 +167,56 @@ describe('sunrise / sunset upload', () => {
     // changed - uploaded
     selfPaths['environment.sunlight.times.sunrise'].values['derived-data'] = { value: new Date('2026-11-17T06:21:00.000Z') };
     await waitFor(() => sunrises().length === 2, 'the new sunrise to be written');
+  });
+});
+
+describe('kiosk start', () => {
+  let dataDir;
+  let server;
+  let plugin;
+  let original;
+
+  before(async () => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'signalk-dashboard-'));
+    fs.writeFileSync(path.join(dataDir, 'pathconfig.json'), '[]');
+    server = createInfluxStub({ writes: [], unexpected: [] }, 'pass');
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    original = { init: grafana.init, start: grafana.start, next: grafana.next };
+  });
+
+  after(async () => {
+    if (plugin) plugin.stop();
+    Object.assign(grafana, original);
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('is repeated until the kiosk is launched, then the boards follow the navigation state', async () => {
+    const starts = [];
+    const switched = [];
+    grafana.init = () => true;
+    // the first start fails like an ssh handshake during a busy server start
+    grafana.start = (callback) => {
+      starts.push(Date.now());
+      setImmediate(() => (starts.length === 1 ? callback(new Error('Timed out while waiting for handshake')) : callback(null, 'active')));
+    };
+    grafana.next = (state, callback) => { switched.push(state); callback(); };
+    const selfPaths = { 'navigation.state': { value: 'default' } };
+    const app = createApp({ dataDir, selfPaths });
+    plugin = pluginFactory(app);
+    plugin.start({ ...settings(`http://127.0.0.1:${server.address().port}`), grafana: { autostart: true } }, () => {});
+
+    await waitFor(() => starts.length === 2, 'the repeated kiosk start');
+    assert.ok(app.errors.includes('Kiosk not started (Timed out while waiting for handshake)'));
+    assert.ok(app.statuses.some((s) => /^Kiosk start repeated in \d+s$/.test(s)));
+    // write interval 1 s: repeated after 0.5 s
+    assert.ok(starts[1] - starts[0] >= 450, `repeated after ${starts[1] - starts[0]} ms`);
+
+    selfPaths['navigation.state'] = { value: 'sailing' };
+    await waitFor(() => switched.length > 0, 'the board switch');
+    assert.deepEqual(switched, ['sailing']);
+    await sleep(1500);
+    assert.equal(starts.length, 2);
   });
 });
 

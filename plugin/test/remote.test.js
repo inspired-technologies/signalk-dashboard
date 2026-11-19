@@ -215,17 +215,48 @@ describe('remote execution over ssh2', () => {
       boards: [{ state: 'sailing', uid: 'sail' }],
     }, null, (s) => statuses.push(s), (e) => statuses.push(`error ${e}`));
     assert.ok(ok);
+    // nothing runs on the kiosk host during the plugin start - the yaml is written by start()
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.match(host.files['/home/pi/kiosk.yaml'], /URL: http:\/\/grafana\/d\/idle\?kiosk/);
+    assert.equal(host.clients.length, 0);
+    assert.match(host.files['/home/pi/kiosk.yaml'], /URL: http:\/\/grafana\/d\/old/);
 
-    const status = await new Promise((resolve) => grafana.check('kiosk {pid}', resolve));
-    assert.equal(status, 'active');
-    assert.ok(host.commands.includes("sudo systemctl status grafana-kiosk | grep 'Active:' | awk '{print $2}'"));
+    const started = await new Promise((resolve) => grafana.start((error, pid) => resolve({ error, pid })));
+    assert.deepEqual(started, { error: null, pid: 'active' });
+    assert.match(host.files['/home/pi/kiosk.yaml'], /URL: http:\/\/grafana\/d\/idle\?kiosk/);
+    assert.deepEqual(host.commands, [
+      "sudo systemctl status grafana-kiosk | grep 'Active:' | awk '{print $2}'",
+      'sudo systemctl restart grafana-kiosk',
+      "sudo systemctl status grafana-kiosk | grep 'Active:' | awk '{print $2}'",
+    ]);
 
     await new Promise((resolve) => grafana.next('sailing', resolve));
     assert.match(host.files['/home/pi/kiosk.yaml'], /URL: http:\/\/grafana\/d\/sail\?kiosk/);
     assert.equal(host.commands.at(-1), 'sleep 2 && sudo systemctl restart grafana-kiosk');
     assert.equal(host.clients.length, 1);
+    grafana.stop();
+  });
+
+  it('grafana: a failed start is reported once to the callback and can be repeated', async () => {
+    connect();
+    host.fail = 'Timed out while waiting for handshake';
+    host.files['/home/pi/kiosk.yaml'] = 'target:\n  URL: http://grafana/d/old\n';
+    host.results = { 'systemctl status': { stdout: 'active\n' } };
+    grafana.init({
+      autostart: true,
+      launch: { command: 'grafana-kiosk', remote: 'pi@kiosk', keyFile, params: '/home/pi/kiosk.yaml' },
+      dashboard: { server: 'http://grafana', idle: 'idle' },
+    }, null, () => {}, () => {});
+    const results = [];
+    await new Promise((resolve) => grafana.start((error, pid) => { results.push({ error, pid }); resolve(); }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(results.length, 1);
+    assert.match(results[0].error.message, /Timed out while waiting for handshake/);
+    assert.deepEqual(host.commands, []);
+
+    host.fail = null;
+    const again = await new Promise((resolve) => grafana.start((error, pid) => resolve({ error, pid })));
+    assert.deepEqual(again, { error: null, pid: 'active' });
+    assert.match(host.files['/home/pi/kiosk.yaml'], /URL: http:\/\/grafana\/d\/idle\?kiosk/);
     grafana.stop();
   });
 

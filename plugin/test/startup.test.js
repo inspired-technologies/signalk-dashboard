@@ -58,12 +58,11 @@ describe('plugin startup', () => {
     assert.deepEqual(app.statuses, ['starting']);
   });
 
-  it('reports an error and does not subscribe while influx is unhealthy', async () => {
+  it('reports the reason as error and the caching as status while influx is unhealthy', async () => {
     await waitFor(() => app.errors.length > 0, 'the connection error to be reported');
 
-    assert.ok(app.errors.some((e) => /Failed to connect to Influx/i.test(e)));
-    assert.equal(app.subscription, null);
-    assert.deepEqual(app.statuses, ['starting']);
+    assert.ok(app.errors.some((e) => /^Failed to connect to Influx/.test(e)));
+    assert.deepEqual(app.statuses, ['starting', 'Caching data, next check in 1s']);
 
     await sleep(1500);
     assert.deepEqual(recorded.writes, []);
