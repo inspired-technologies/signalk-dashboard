@@ -1,5 +1,12 @@
 # Change Log
 
+## [0.7.1]
+
+### Fix
+- InfluxDB is checked again while it is not available - it was checked once on start, and without it there was no upload and no subscription until the plugin was restarted. Shared influx `connect`: the first check after half of the write interval, the wait doubling up to ten times the write interval, stopped once InfluxDB is back; the upload and the subscription start in any case, meanwhile the data (incl. the descriptions) is cached and replayed when InfluxDB is back. A write failing for availability reasons (network, timeout, 404, 429, 5xx) after a good start switches back to checking; other rejections (eg. authorization) keep caching as before. Same mechanism in all plugins of the cohort sharing `influx.js`. The reason is shown as plugin error (once per outage, cleared once InfluxDB is back), the plugin status shows the caching and the next check; the console messages of the InfluxDB client go to the debug log.
+- Points InfluxDB drops for good - older than the retention of the bucket, or a field type conflict, answered as *partial write* (InfluxDB 2.x 422, 1.8 400) - count as written: they no longer stay in the offline cache and block the replay of the later cache files. No retention is assumed by the plugin, InfluxDB decides; points already written are overwritten as before.
+- Kiosk start repeated until it succeeds - a kiosk host not reachable on plugin start (slower boot, or an ssh handshake timing out while the SignalK server starts its plugins) left board switching off until the plugin was restarted. The first attempt 5 s after the start, then after half of the write interval, doubling up to ten times the write interval; the reason is shown as plugin error, the next attempt as plugin status. The grafana-kiosk yaml is written as part of the kiosk start instead of during the plugin start; ssh handshake timeout 20 s (ssh2 default) instead of 10 s.
+
 ## [0.7.0]
 
 ### Fix
