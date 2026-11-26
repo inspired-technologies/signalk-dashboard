@@ -7,6 +7,9 @@
 - Points InfluxDB drops for good - older than the retention of the bucket, or a field type conflict, answered as *partial write* (InfluxDB 2.x 422, 1.8 400) - count as written: they no longer stay in the offline cache and block the replay of the later cache files. No retention is assumed by the plugin, InfluxDB decides; points already written are overwritten as before.
 - Kiosk start repeated until it succeeds - a kiosk host not reachable on plugin start (slower boot, or an ssh handshake timing out while the SignalK server starts its plugins) left board switching off until the plugin was restarted. The first attempt 5 s after the start, then after half of the write interval, doubling up to ten times the write interval; the reason is shown as plugin error, the next attempt as plugin status. The grafana-kiosk yaml is written as part of the kiosk start instead of during the plugin start; ssh handshake timeout 20 s (ssh2 default) instead of 10 s.
 
+### Feature
+- Plugin logo, shown in the App Store of the SignalK server (`signalk.appIcon`).
+
 ## [0.7.0]
 
 ### Fix
