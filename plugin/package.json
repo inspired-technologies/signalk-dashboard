@@ -16,7 +16,8 @@
     "kiosk.md",
     "telegraf.md",
     "pubkey.md",
-    "LICENSE"
+    "LICENSE",
+    "img/logo.png"
   ],
   "scripts": {
     "debug": "node --inspect-brk=192.168.0.97:9229 /usr/lib/node_modules/signalk-server/bin/signalk-server -c /home/pi/signalk",
@@ -55,6 +56,7 @@
     "node": ">=20"
   },
   "signalk": {
-    "displayName": "SignalK to Grafana Dashboard"
+    "displayName": "SignalK to Grafana Dashboard",
+    "appIcon": "./img/logo.png"
   }
 }
