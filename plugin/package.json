@@ -1,15 +1,32 @@
 {
   "name": "signalk-dashboard",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Server plugin & Grafana dashboard for SignalK data",
   "main": "index.js",
+  "files": [
+    "index.js",
+    "grafana.js",
+    "remote.js",
+    "screen.js",
+    "influx.js",
+    "cache.js",
+    "skunits.js",
+    "pathconfig.sample.json",
+    "README.md",
+    "kiosk.md",
+    "telegraf.md",
+    "pubkey.md",
+    "LICENSE",
+    "img/logo.png"
+  ],
   "scripts": {
     "debug": "node --inspect-brk=192.168.0.97:9229 /usr/lib/node_modules/signalk-server/bin/signalk-server -c /home/pi/signalk",
-    "test": "echo \\\"Error: no test specified\\\" && exit 1"
+    "test": "node --test test/*.test.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/inspired-technologies/signalk-dashboard.git"
+    "url": "git+https://github.com/inspired-technologies/signalk-dashboard.git",
+    "directory": "plugin"
   },
   "keywords": [
     "signalk",
@@ -25,10 +42,21 @@
   "dependencies": {
     "@influxdata/influxdb-client": "^1.35.0",
     "@influxdata/influxdb-client-apis": "^1.35.0",
-    "@signalk/signalk-schema": "^1.7.2",
+    "@signalk/signalk-schema": "^1.8.6",
     "debug": "^4.4.3",
-    "js-yaml": "^5.2.3",
+    "js-yaml": "^5.5.0",
     "luxon": "^3.7.2",
     "ssh2": "^1.17.0"
+  },
+  "allowScripts": {
+    "cpu-features@0.0.10": true,
+    "ssh2@1.17.0": true
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "signalk": {
+    "displayName": "SignalK to Grafana Dashboard",
+    "appIcon": "./img/logo.png"
   }
 }

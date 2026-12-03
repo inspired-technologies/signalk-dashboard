@@ -10,12 +10,15 @@ Consider this plugin if you have at least one RaspberryPi connected to a screen 
 
 ### Prerequisites
 
-- RaspberryPi 3/4/5 64bit Bullseye or Bookworm OS with minimal desktop enabled or chromium browser installed  
+- RaspberryPi 3/4/5 64bit with Raspberry Pi OS Trixie (Debian 13) or Bookworm (Debian 12) and minimal desktop enabled or chromium browser installed - the browser command is `chromium` on Trixie and `chromium-browser` on Bookworm (*Launch command* of the plugin accordingly)  
 *Note: Alternative browsers, likewise Firefox may be possible to be configure, but have not been tested*
+- Additional packages on the kiosk host: `sudo apt install wtype procps fontconfig fontconfig-config fonts-dejavu-core`  
+*Note: `wtype` switches the chromium tabs, `pgrep` (package `procps`) finds the running browser, fontconfig and the DejaVu fonts are needed by chromium on a minimal installation (also for grafana-kiosk)*
 - SignalK Server (v2.x) installed and configured
 - InfluxDB (v1.8.x or v2.7.x) - for details see next section
 *Note: For InfluxDB v3 (aka Influx Edge) has been recently made available as alpha-version for development and will be made available at at a later stage*
-- Grafana (v11.5.x)
+- Grafana (v13.x)
+*Note: the sample dashboards are in the Grafana v2 dashboard format - Grafana 11.x cannot import them, see __[Sample Dashboards](../README.md#sample-dashboards)__*
 - Telegraf (v1.33.x or similar, if compatibel with the InfluxDB version used)
 *Note: not required, but beneficial in case infra monitoring should be done*
 - SignalK AutoState Plugin (> v0.4)
@@ -67,15 +70,17 @@ Enter your influx connection as
 | Organisation  | empty         | required        |
 | Bucket        | database/retentionpolicy | bucket          |
 
+If InfluxDB is not reachable when the plugin starts or later on, the plugin state shows the reason; dashboards and screen control continue without it. The plugin checks InfluxDB again - the first time after half of the write interval, then doubling the wait up to ten times the write interval (30 s interval: 15 s, 30 s, 1 min, 2 min, 4 min, then every 5 min). Meanwhile the data points are cached in the plugin data directory (up to 100 MB / 30 days) and replayed once InfluxDB is back; a filling cache is raised on the plugin state. Points InfluxDB drops for good on the replay - older than the retention of the bucket, or with a field type conflict - are not cached again.
+
 ### Telegraf configuration
 
 The telegraf service is not required to be configured, but can provide useful monitoring information to your dashboards; see __[here](./telegraf.md)__  for install and config.
 
 ### Chromium browser cli test
 
-In order to verify that installation and configuration was successful run the following command in bash using a ssh shell login to your RPi:
+In order to verify that installation and configuration was successful run the following command in bash using a ssh shell login to your RPi (on Bookworm `chromium-browser` instead of `chromium`):
 ```
-chromium-browser "https://time.is/Berlin" "http://localhost:port/d/rpi-monitor/rpi-monitoring?kiosk&orgId=1&timezone=Europe%2FBerlin&refresh=5m" --kiosk --noerrdialogs --disable-infobars --no-first-run --ozone-platform=wayland --enable-features=OverlayScrollbar --start-maximized & 
+chromium "https://time.is/Berlin" "http://localhost:port/d/rpi-monitor/rpi-monitoring?kiosk&orgId=1&timezone=Europe%2FBerlin&refresh=5m" --kiosk --noerrdialogs --disable-infobars --no-first-run --ozone-platform=wayland --enable-features=OverlayScrollbar --start-maximized & 
 ```
 *Note: Tests have been with Raspberry OS configured to wayland backend with labwc instead of X11 or Wayfire, but any other configuration might work fine as well.*
 This should load the RPi Monitor Dashboard in full screen and Grafana in Kiosk mode like this:
@@ -96,6 +101,8 @@ kill <id returned from previous cmd>
 ```
 
 ### Grafana Kiosk cli test
+
+Install the latest grafana-kiosk release first - see __[Grafana Kiosk](./kiosk.md)__ for download, install and the system service.
 
 Create or modify the `grafana-kiosk` yaml configuration to load your default dashboard:
 ```
@@ -179,20 +186,24 @@ In case Grafana and SignalK services not running on the same host also remote ex
 | ----------- | ------------ |
 | ![Host Configuration](https://github.com/inspired-technologies/signalk-dashboard/blob/main/img/host-config.png) | ![Remote Exec](https://github.com/inspired-technologies/signalk-dashboard/blob/main/img/remote-exec.png) |
 
-In addition add the path to the appropriate keyfile to the plugin configuration within :
-```
-...
-"grafana": {
-  ...
-  "launch": {
-    ...
-     "keyFile": "/home/pi/.ssh/id_rsa"
-    ...
-  },
-  ...
-},
-...
-```
+All remote actions - launching the kiosk, switching boards, the grafana-kiosk yaml and the screen brightness - use one ssh connection of the plugin (ssh2), no `ssh` client process:
+- *Remote host*: the login of the kiosk host as `user@host`, eg. `pi@kiosk`. Empty: the kiosk runs on the SignalK host.
+- *SSH port*: empty for 22.
+- *SSH key file*: the private key for the login, eg. `/home/pi/.ssh/id_ed25519` - required for a remote host (formerly `keyFile`, edited in the JSON configuration - still used).
+
+Nothing is assumed: without user, key file or with an unreadable key the plugin reports an error and runs no screen command. A former remote command `ssh [-p <port>] [-i <key file>] user@host` keeps working; *SSH port* and *SSH key file* take precedence, other ssh options are rejected.
+
+*Note: keys with a passphrase are not supported for the remote login at this time.* The plugin runs unattended - a passphrase would have to be stored in the plugin configuration or entered into an ssh agent after every boot. Create a dedicated key without passphrase for the kiosk login (see __[public key authentication](./pubkey.md)__) and keep it readable for the user running SignalK only (`chmod 600`).
+
+Commands run on the kiosk host as written (no local shell in between); the host key fingerprint is logged with the *Debug log* of the plugin.
+
+Recommendations and notes for the kiosk host:
+- *Chromium tabs*: boards are switched with `wtype -M ctrl -P Tab`, which needs the Wayland session of the desktop user (`WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`). Commands over ssh do not get that environment by default - log in as the desktop user and make both variables available to its ssh commands (eg. `~/.ssh/environment` with `PermitUserEnvironment yes` in the sshd configuration). Test from the SignalK host with `ssh -i <key file> user@host "wtype -M ctrl -P Tab"`.
+- *grafana-kiosk*: the plugin reads and writes the kiosk yaml (the path given as Chromium parameter) over SFTP as the login user, which therefore needs write access to it.
+- *sudo*: the service restart (`sudo systemctl restart|start|status <service>`) and the brightness (`sudo tee /sys/class/backlight/*/brightness`) run without a terminal, so sudo must not ask for a password - locally for the user running SignalK, remote for the login user. Raspberry Pi OS allows this for its first user; for other users add a sudoers entry for these commands.
+- *Start order*: the kiosk is launched 5 s after the plugin start. If the kiosk host is not reachable then (eg. both hosts power up together and the kiosk host boots slower, or the SignalK server is still busy starting its plugins), the plugin state shows the reason and the launch is repeated - the first time after half of the write interval, then doubling the wait up to ten times the write interval. Board switching starts once the kiosk is launched. The brightness is retried with every interval.
+- *Connection loss* (kiosk host restarted, network drop): the connection is established again with the next command; a dead connection is detected by a keepalive every 30 s. A board switch that fails meanwhile is not repeated - the kiosk keeps the previous board until the next navigation state change.
+- *One connection*: on the kiosk host `ss -tn state established '( sport = :22 )'` shows a single connection from the SignalK host. Messages like `channel open failed` in the sshd log (`journalctl -u ssh`) point to more parallel commands than the sshd `MaxSessions` allows.
 
 2. Chromium
 
@@ -201,7 +212,7 @@ Variety of parameters may change depending on version - the following represent 
 --kiosk --noerrdialogs --disable-infobars --no-first-run --ozone-platform=wayland --enable-features=OverlayScrollbar --start-maximized
 ```
 
-*Note: in case grafana-kiosk is selected no specific chromium configuration needs to be done here - just specify the full path to the kiosk-configuration yaml file as param*
+*Note: in case grafana-kiosk is selected no specific chromium configuration needs to be done here - just specify the full path to the kiosk-configuration yaml file as param. The plugin checks this on start: a yaml file as *Configuration params* of `chromium` / `chromium-browser`, or anything else than a yaml file with `grafana-kiosk`, is reported as plugin error and the kiosk is not launched.*
 
 3. Dashboards
 
@@ -210,6 +221,12 @@ Unique IDs for dashbards and their parameters can be determined from the grafana
 ![Grafana Url](https://github.com/inspired-technologies/signalk-dashboard/blob/main/img/grafana-url-params.png)
 
 *Note: It is advisable not to configure variables as parameters as they are usually calculated from Influx during regular refreshes*
+
+4. Metadata
+
+The sample dashboards take bucket names, hosts, vessel and measurement labels from the descriptions the plugin writes to the SignalK bucket (measurement `description`): on start and then hourly - at least four times per *SignalK Bucket Retention*, so keep that option in line with the bucket. The dashboards look them up over the hidden constant `metawindow` (default `7d`), independent of the selected time range; the measurements follow the selected range. The plugin state shows when the metadata was last published (eg. `Started - metadata published 14:05`) and which vessel data (name, mmsi, callsign) is missing in SignalK.
+
+The data source is the dashboard variable `datasource` - select the InfluxDB data source after importing a sample dashboard.
 
 ![Dashboard Configuration](https://github.com/inspired-technologies/signalk-dashboard/blob/main/img/dashboard-config.png)
 
@@ -258,10 +275,15 @@ Environmentals (if not covered by signalk-barograph):
 
 ![motoring](https://github.com/inspired-technologies/signalk-dashboard/blob/main/img/sample-motoring.png)
 
+## Screen brightness
+
+With *Adapt screen brightness* switched on, the plugin sets the display backlight (`/sys/class/backlight/*/brightness` on the kiosk host, 0-255) to the *Daytime brightness* between sunrise and sunset and to the *Nighttime brightness* otherwise. Sunrise and sunset are read from `environment.sunlight.times.sunrise` / `sunset` - preferably from the __[derived-data](https://www.npmjs.com/package/signalk-derived-data)__ plugin (*Sun Time*, computed from position and time), otherwise from the source the server selects (eg. the OpenWeather or Open-Meteo plugin) - and taken as times of the local day in the time zone of the SignalK host, whichever day a source published them for. Without sunrise / sunset the brightness is left unchanged.
+
+The backlight is read back every 10 minutes and restored if something else changed it (eg. display wake-up). Board switching and brightness work without InfluxDB; sunrise and sunset are uploaded to InfluxDB when they change, otherwise hourly.
+
 ## Release Notes
-- v0.2 Alpha Test
-- v0.3 Beta Test
-- v0.4 Brightness changing aligned to sunrise & sunset 
+
+See the __[CHANGELOG](https://github.com/inspired-technologies/signalk-dashboard/blob/main/CHANGELOG.md)__.
 
 ## Notes & References
 
